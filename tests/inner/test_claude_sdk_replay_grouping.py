@@ -1,8 +1,11 @@
 """LOCAL: a budgeted fresh-client replay keeps tool calls whole and prices text honestly."""
 
+import re
+
 import pytest
 
 from omnigent.inner import claude_sdk_executor as mod
+from omnigent.inner.claude_compaction import ClaudeCompactionTranscript
 from omnigent.inner.claude_sdk_executor import ClaudeSDKExecutor
 
 _MARKER = "[Earlier messages omitted to fit the model's context window:"
@@ -250,3 +253,88 @@ def test_budget_never_opens_the_replay_on_a_checkpoint_tool_result() -> None:
         )
         lines = _replayed_lines(prompt)
         assert not lines or "tool_result" not in lines[0], (budget, lines[0])
+
+
+def _parallel_checkpoint(layout: str) -> list[dict[str, object]]:
+    """A real ``ClaudeCompactionTranscript`` checkpoint holding two parallel calls.
+
+    ``separate``: summary, call A, call B, result A, result B (one block each).
+    ``grouped``: summary, one assistant message with both calls, one user
+    message with both results. ``mixed``: call A alone, then calls B and C in
+    one message, then results A+B in one message and result C alone. Call A's
+    input is large, so a tight budget
+    wants to drop it first. The next user turn follows the checkpoint.
+    """
+
+    def call(name: str, size: int) -> dict[str, object]:
+        return {
+            "type": "tool_use",
+            "id": f"toolu_{name}",
+            "name": "Read",
+            "input": {"p": "x" * size},
+        }
+
+    def result(name: str) -> dict[str, object]:
+        return {"type": "tool_result", "tool_use_id": f"toolu_{name}", "content": f"out {name}"}
+
+    if layout == "separate":
+        frames = [
+            ("assistant", "call-a", [call("A", 400)]),
+            ("assistant", "call-b", [call("B", 4)]),
+            ("user", "result-a", [result("A")]),
+            ("user", "result-b", [result("B")]),
+        ]
+    elif layout == "grouped":
+        frames = [
+            ("assistant", "calls", [call("A", 400), call("B", 4)]),
+            ("user", "results", [result("A"), result("B")]),
+        ]
+    else:
+        frames = [
+            ("assistant", "call-a", [call("A", 400)]),
+            ("assistant", "calls-bc", [call("B", 4), call("C", 4)]),
+            ("user", "results-ab", [result("A"), result("B")]),
+            ("user", "result-c", [result("C")]),
+        ]
+    transcript = ClaudeCompactionTranscript()
+    for kind, uuid, content in frames:
+        transcript.observe({"type": kind, "uuid": uuid, "message": {"content": content}})
+    preserved = {"anchor_uuid": "summary", "uuids": [uuid for _, uuid, _ in frames]}
+    transcript.observe(
+        {
+            "type": "system",
+            "subtype": "compact_boundary",
+            "uuid": "boundary",
+            "compact_metadata": {"preserved_messages": preserved},
+        }
+    )
+    transcript.observe(
+        {"type": "user", "uuid": "summary", "isSynthetic": True, "message": {"content": "summary"}}
+    )
+    checkpoint = transcript.checkpoint_since(0)
+    assert checkpoint is not None
+    return [*checkpoint, {"role": "user", "content": "continue"}]
+
+
+def test_checkpoint_parallel_calls_form_one_replay_span() -> None:
+    prior = _parallel_checkpoint("separate")[:-1]
+
+    # summary | call A, call B, result A, result B: only the edges may cut.
+    assert mod._replay_cut_points(prior) == [True, True, False, False, False, True]
+
+
+@pytest.mark.parametrize("layout", ["separate", "grouped", "mixed"])
+def test_budgeted_replay_keeps_every_checkpoint_result_with_its_call(layout: str) -> None:
+    """No budget replays a checkpoint ``tool_result`` whose ``tool_use`` it dropped."""
+    messages = _parallel_checkpoint(layout)
+    full = ClaudeSDKExecutor._build_prompt(messages, resume_session=False)
+    assert isinstance(full, str)
+    for budget in range(len(full)):
+        prompt = ClaudeSDKExecutor._build_prompt(
+            messages, resume_session=False, history_token_budget=budget
+        )
+        assert isinstance(prompt, str)
+        history = prompt.split("\n\nRespond to the latest user message", 1)[0]
+        results = set(re.findall(r'"tool_use_id": "([^"]+)"', history))
+        calls = set(re.findall(r'"type": "tool_use", "id": "([^"]+)"', history))
+        assert results <= calls, (budget, sorted(results - calls))

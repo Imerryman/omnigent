@@ -826,14 +826,44 @@ def _replay_call_id(message: Message) -> str | None:
     return call_id if isinstance(call_id, str) and call_id else None
 
 
+def _replay_pair_ids(message: Message) -> list[str]:
+    """
+    Return every id pairing ``message`` with another replayed message.
+
+    Besides ``metadata.call_id`` on ``tool_call``/``tool_result`` rows, a
+    #15327 compaction checkpoint keeps tool traffic in the CLI's own shape:
+    ``tool_use`` blocks (``id``) in assistant messages and ``tool_result``
+    blocks (``tool_use_id``) in user messages, several per message when the
+    model called tools in parallel.
+    """
+    ids: list[str] = []
+    if (call_id := _replay_call_id(message)) is not None:
+        ids.append(call_id)
+    content = message.get("content")
+    if isinstance(content, list):
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "tool_use":
+                block_id = block.get("id")
+            elif block.get("type") == "tool_result":
+                block_id = block.get("tool_use_id")
+            else:
+                continue
+            if isinstance(block_id, str) and block_id:
+                ids.append(block_id)
+    return ids
+
+
 def _replay_cut_points(prior: list[Message]) -> list[bool]:
     """
     Mark where a budgeted replay may drop the oldest prior messages.
 
     A cut never opens the replay with a ``tool_result``, never separates
-    messages that share a ``call_id`` (parallel calls interleave theirs),
-    and never falls inside a run of tool items lacking one, which only
-    their position pairs.
+    messages that share a call id (``metadata.call_id``, or a checkpoint's
+    ``tool_use.id``/``tool_result.tool_use_id``; parallel calls interleave
+    theirs), and never falls inside a run of tool items lacking one, which
+    only their position pairs.
 
     :param prior: The prior messages a fresh client replays, oldest first.
     :returns: ``len(prior) + 1`` flags; ``flags[i]`` is ``True`` when
@@ -842,8 +872,7 @@ def _replay_cut_points(prior: list[Message]) -> list[bool]:
     count = len(prior)
     spans: dict[str, list[int]] = {}
     for index, message in enumerate(prior):
-        call_id = _replay_call_id(message)
-        if call_id is not None:
+        for call_id in _replay_pair_ids(message):
             spans.setdefault(call_id, [index, index])[1] = index
     # Difference array: cuts at first+1..last split a call from its result.
     opened = [0] * (count + 1)
