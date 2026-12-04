@@ -207,3 +207,46 @@ def test_many_short_blocks_do_not_slip_under_the_budget() -> None:
     assert f"{_MARKER} 1.]" in prompt
     assert "x\nx" not in prompt
     assert "assistant: ok" in prompt
+
+
+def _checkpoint_messages() -> list[dict[str, object]]:
+    """A #15327 compaction checkpoint (CLI shape) followed by the next user turn."""
+    tool_use = {"type": "tool_use", "id": "call-1", "name": "Read", "input": {"path": "x"}}
+    tool_result = {"type": "tool_result", "tool_use_id": "call-1", "content": "file content"}
+    return [
+        {"type": "message", "role": "user", "content": "The user is investigating a file."},
+        {"type": "message", "role": "assistant", "content": [tool_use]},
+        {"type": "message", "role": "user", "content": [tool_result]},
+        {"role": "user", "content": "continue"},
+    ]
+
+
+def test_checkpoint_tool_result_is_history_not_current_input() -> None:
+    """
+    A user message carrying ``tool_result`` blocks ends the trailing user run.
+
+    It answers the call before it, so a fresh client replays it under
+    "Conversation so far:" and only the real next user message is current.
+    """
+    prompt = ClaudeSDKExecutor._build_prompt(_checkpoint_messages(), resume_session=False)
+
+    assert isinstance(prompt, str)
+    history, current = prompt.split("\n\nRespond to the latest user message", 1)
+    assert "file content" in history
+    assert "The user is investigating a file." in history
+    assert "file content" not in current
+    assert prompt.endswith("user: continue")
+
+
+def test_budget_never_opens_the_replay_on_a_checkpoint_tool_result() -> None:
+    messages = _checkpoint_messages()
+    prior = messages[:-1]
+    assert mod._replay_cut_points(prior) == [True, True, False, True]
+    full = ClaudeSDKExecutor._build_prompt(messages, resume_session=False)
+    assert isinstance(full, str)
+    for budget in range(len(full)):
+        prompt = ClaudeSDKExecutor._build_prompt(
+            messages, resume_session=False, history_token_budget=budget
+        )
+        lines = _replayed_lines(prompt)
+        assert not lines or "tool_result" not in lines[0], (budget, lines[0])

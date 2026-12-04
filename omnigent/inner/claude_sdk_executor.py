@@ -561,6 +561,26 @@ def _redact_inline_base64(value: Any) -> Any:  # type: ignore[explicit-any]
     return value
 
 
+def _carries_tool_result(message: Message) -> bool:
+    """
+    Return whether ``message`` is tool output rather than user input.
+
+    Omnigent's own history stores it as a ``tool_result`` row. A Claude
+    compaction checkpoint (#15327) keeps the CLI's shape instead: a ``user``
+    message whose content holds Anthropic ``tool_result`` blocks.
+    """
+    if message.get("role") == "tool_result":
+        return True
+    content = message.get("content")
+    return (
+        message.get("role") == "user"
+        and isinstance(content, list)
+        and any(
+            isinstance(block, dict) and block.get("type") == "tool_result" for block in content
+        )
+    )
+
+
 def _is_compact_command(message: Message) -> bool:
     """Return whether ``message`` is the user ``/compact`` control command."""
     content = message.get("content")
@@ -840,7 +860,7 @@ def _replay_cut_points(prior: list[Message]) -> list[bool]:
             and previous.get("role") in _TOOL_HISTORY_ROLES
             and (_replay_call_id(message) is None or _replay_call_id(previous) is None)
         )
-        if split_calls or message.get("role") == "tool_result" or unpaired_run:
+        if split_calls or _carries_tool_result(message) or unpaired_run:
             flags[index] = False
     return flags
 
@@ -5202,10 +5222,12 @@ class ClaudeSDKExecutor(Executor):
         # what precedes it is serialized as the text history prefix. The
         # run stops at (and excludes) a `/compact` control or the runner's
         # interruption marker, so each message is in exactly one of
-        # history or current. With no trailing user message (e.g. a fork
-        # whose history ends in tool calls, #6574), the last user message
-        # is the current input and everything else, including what follows
-        # it, is history.
+        # history or current. It also stops at tool output kept in the CLI's
+        # shape (a compaction checkpoint's user ``tool_result`` message,
+        # #15327): that answers the call before it and is history. With no
+        # trailing user message (e.g. a fork whose history ends in tool
+        # calls, #6574), the last user message is the current input and
+        # everything else, including what follows it, is history.
         run_start = len(messages)
         while run_start > 0:
             prev = messages[run_start - 1]
@@ -5213,6 +5235,7 @@ class ClaudeSDKExecutor(Executor):
                 prev.get("role") != "user"
                 or _is_compact_command(prev)
                 or is_cancellation_marker(prev)
+                or _carries_tool_result(prev)
             ):
                 break
             run_start -= 1
