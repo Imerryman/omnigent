@@ -855,6 +855,38 @@ def _replay_pair_ids(message: Message) -> list[str]:
     return ids
 
 
+def _replay_tool_pairing(message: Message) -> tuple[bool, bool]:
+    """
+    Classify ``message`` for the positional fallback of the budgeted replay.
+
+    :returns: ``(is_tool, unpaired)``. ``is_tool`` is true for a
+        ``tool_call``/``tool_result`` row and for a #15327 checkpoint message
+        holding ``tool_use`` or ``tool_result`` blocks. ``unpaired`` is true
+        when such a row has no ``metadata.call_id`` or such a block has no
+        usable ``id``/``tool_use_id``; the checkpoint recorder does not
+        validate them, so only position can pair those items.
+    """
+    if message.get("role") in _TOOL_HISTORY_ROLES:
+        return True, _replay_call_id(message) is None
+    content = message.get("content")
+    if not isinstance(content, list):
+        return False, False
+    is_tool = unpaired = False
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "tool_use":
+            block_id = block.get("id")
+        elif block.get("type") == "tool_result":
+            block_id = block.get("tool_use_id")
+        else:
+            continue
+        is_tool = True
+        if not isinstance(block_id, str) or not block_id:
+            unpaired = True
+    return is_tool, unpaired
+
+
 def _replay_cut_points(prior: list[Message]) -> list[bool]:
     """
     Mark where a budgeted replay may drop the oldest prior messages.
@@ -862,8 +894,9 @@ def _replay_cut_points(prior: list[Message]) -> list[bool]:
     A cut never opens the replay with a ``tool_result``, never separates
     messages that share a call id (``metadata.call_id``, or a checkpoint's
     ``tool_use.id``/``tool_result.tool_use_id``; parallel calls interleave
-    theirs), and never falls inside a run of tool items lacking one, which
-    only their position pairs.
+    theirs), and never falls inside a run of tool items (rows or checkpoint
+    ``tool_use``/``tool_result`` messages) where one lacks an id, which only
+    their position pairs.
 
     :param prior: The prior messages a fresh client replays, oldest first.
     :returns: ``len(prior) + 1`` flags; ``flags[i]`` is ``True`` when
@@ -880,16 +913,16 @@ def _replay_cut_points(prior: list[Message]) -> list[bool]:
         opened[first + 1] += 1
         opened[last + 1] -= 1
     flags = [True] * (count + 1)
+    pairing = [_replay_tool_pairing(message) for message in prior]
     split_calls = 0
     for index in range(1, count):
         split_calls += opened[index]
-        message, previous = prior[index], prior[index - 1]
-        unpaired_run = (
-            message.get("role") in _TOOL_HISTORY_ROLES
-            and previous.get("role") in _TOOL_HISTORY_ROLES
-            and (_replay_call_id(message) is None or _replay_call_id(previous) is None)
+        (is_tool, unpaired), (previous_is_tool, previous_unpaired) = (
+            pairing[index],
+            pairing[index - 1],
         )
-        if split_calls or _carries_tool_result(message) or unpaired_run:
+        unpaired_run = is_tool and previous_is_tool and (unpaired or previous_unpaired)
+        if split_calls or _carries_tool_result(prior[index]) or unpaired_run:
             flags[index] = False
     return flags
 

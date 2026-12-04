@@ -338,3 +338,42 @@ def test_budgeted_replay_keeps_every_checkpoint_result_with_its_call(layout: str
         results = set(re.findall(r'"tool_use_id": "([^"]+)"', history))
         calls = set(re.findall(r'"type": "tool_use", "id": "([^"]+)"', history))
         assert results <= calls, (budget, sorted(results - calls))
+
+
+def _idless_parallel_checkpoint() -> list[dict[str, object]]:
+    """Checkpoint-shaped parallel calls whose blocks carry no usable ids.
+
+    The compaction recorder keeps CLI content as-is, so a missing ``id`` /
+    ``tool_use_id`` (or an empty one) reaches the replay unvalidated. Call A
+    is large, so a tight budget wants to drop it first.
+    """
+    call_a = {"type": "tool_use", "name": "Read", "input": {"p": "x" * 400}}
+    call_b = {"type": "tool_use", "id": "", "name": "Read", "input": {"p": "y"}}
+    return [
+        {"type": "message", "role": "user", "content": "summary"},
+        {"type": "message", "role": "assistant", "content": [call_a]},
+        {"type": "message", "role": "assistant", "content": [call_b]},
+        {"type": "message", "role": "user", "content": [{"type": "tool_result", "content": "A"}]},
+        {"type": "message", "role": "user", "content": [{"type": "tool_result", "content": "B"}]},
+        {"role": "user", "content": "continue"},
+    ]
+
+
+def test_idless_checkpoint_parallel_calls_are_grouped_by_position() -> None:
+    prior = _idless_parallel_checkpoint()[:-1]
+
+    # summary | call A, call B, result A, result B: no cut between the calls.
+    assert mod._replay_cut_points(prior) == [True, True, False, False, False, True]
+
+
+def test_budgeted_replay_never_drops_an_idless_checkpoint_call_before_its_sibling() -> None:
+    messages = _idless_parallel_checkpoint()
+    full = ClaudeSDKExecutor._build_prompt(messages, resume_session=False)
+    assert isinstance(full, str)
+    for budget in range(len(full)):
+        prompt = ClaudeSDKExecutor._build_prompt(
+            messages, resume_session=False, history_token_budget=budget
+        )
+        assert isinstance(prompt, str)
+        history = prompt.split("\n\nRespond to the latest user message", 1)[0]
+        assert ('"y"' in history) <= ("x" * 400 in history), budget
