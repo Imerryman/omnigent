@@ -9917,16 +9917,22 @@ def create_runner_app(
 
         async def _native_pane_is_busy(pane: PaneRef) -> bool | None:
             conv_id = pane.conversation_id
-            if await _native_pane_busy_without_shell(pane):
+            # Tri-state: an unknown (``None``) verdict must survive this wrapper.
+            # Reading it as falsy would turn a failed server status check into
+            # "idle" and let the reaper tear down a pane it could not confirm.
+            verdict = await _native_pane_busy_without_shell(pane)
+            if verdict:
                 _background_shell_pane_hold_since.pop(conv_id, None)
                 return True
             if conv_id not in _sessions_with_background_shell:
-                return False
+                return verdict
             now = time.monotonic()
             held_since = _background_shell_pane_hold_since.setdefault(conv_id, now)
-            return now - held_since < BACKGROUND_SHELL_PANE_HOLD_S
+            if now - held_since < BACKGROUND_SHELL_PANE_HOLD_S:
+                return True
+            return verdict
 
-        async def _native_pane_busy_without_shell(pane: PaneRef) -> bool:
+        async def _native_pane_busy_without_shell(pane: PaneRef) -> bool | None:
             conv_id = pane.conversation_id
             if conv_id in _active_turns or (
                 process_manager is not None and process_manager.has_active_turn(conv_id)

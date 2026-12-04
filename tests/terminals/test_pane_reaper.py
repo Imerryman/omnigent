@@ -1396,6 +1396,56 @@ async def test_running_record_status_check_is_tri_state(
     assert await app.state.native_pane_reaper._is_busy(_pane("conv_tri", terminal_name)) is verdict
 
 
+@pytest.mark.parametrize(
+    ("outcome", "verdict"),
+    [("idle", False), (503, None), (httpx.ReadError("connection reset"), None)],
+)
+async def test_background_shell_hold_keeps_an_unknown_verdict_unknown(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str | int | Exception,
+    verdict: bool | None,
+) -> None:
+    """
+    The v0.24 background-shell wrapper (#14789) passes an unknown verdict through.
+
+    A shell holds the pane while its bounded hold lasts. Once the hold expires the
+    answer is the underlying verdict: idle stays idle, but a failed server check on
+    a ``running`` record stays unknown (``None``), never idle, so the reaper cannot
+    tear down a pane it could not confirm.
+    """
+    client = _SessionStatusClient()
+    client.outcome = outcome
+    monkeypatch.setattr(native_cost_popup, "_tmux_last_client_input_at", lambda *_args: None)
+    monkeypatch.setattr(native_cost_popup, "_tmux_window_activity_at", lambda *_args: None)
+    monkeypatch.setattr(native_cost_popup, "_tmux_pane_pid", lambda *_args: 4242)
+    monkeypatch.setattr(claude_native_bridge, "_APPROVAL_WAIT_ROOT", tmp_path / "approval-waits")
+    pane_progress.reset_stream_progress()
+    registry = TerminalRegistry()
+    resources = SessionResourceRegistry(terminal_registry=registry)
+    app = create_runner_app(
+        terminal_registry=registry,
+        resource_registry=resources,
+        server_client=client,  # type: ignore[arg-type]
+    )
+    reaper = app.state.native_pane_reaper
+    assert reaper is not None
+    # Codex skips the descendant-CPU signal, so the status check is the whole answer.
+    pane = _pane("conv_shell_tri", "codex")
+    app.state.native_pane_status["conv_shell_tri"] = "running"
+    assert await reaper._is_busy(pane) is verdict
+
+    background_shell = resources._session_background_publisher
+    assert background_shell is not None
+    background_shell("conv_shell_tri", True)
+    assert await reaper._is_busy(pane) is True
+
+    app.state.background_shell_pane_hold_since["conv_shell_tri"] -= (
+        pane_reaper.BACKGROUND_SHELL_PANE_HOLD_S
+    )
+    assert await reaper._is_busy(pane) is verdict
+
+
 async def test_status_check_failures_do_not_reset_the_idle_clock(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
