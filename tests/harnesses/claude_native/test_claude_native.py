@@ -355,6 +355,111 @@ def test_documented_managed_relay_entry_matches_the_one_omnigent_reads() -> None
     }
 
 
+def test_claude_terminal_request_isolates_worker_panes_from_user_mcp_servers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Worker panes load only Omnigent's relay, never the user-scope MCP fleet.
+
+    Without ``--strict-mcp-config`` Claude Code merges every server in the
+    user's ``~/.claude.json`` into each pane (~1 GB per pane on the fork's
+    host), on top of the relay passed with ``--mcp-config``.
+    """
+    monkeypatch.chdir(tmp_path)
+    # No managed-mcp.json deployed, whatever the test host has.
+    monkeypatch.setattr(
+        "omnigent.onboarding.ambient.CLAUDE_CODE_MANAGED_SETTINGS_PATHS",
+        (tmp_path / "no-etc-claude-code" / "managed-settings.json",),
+    )
+    bridge_dir = _test_bridge_dir(tmp_path, monkeypatch)
+
+    body = claude_native._claude_terminal_request((), command="claude", bridge_dir=bridge_dir)
+
+    args = body["spec"]["args"]
+    strict_index = args.index("--strict-mcp-config")
+    assert args[strict_index + 1] == "--mcp-config"
+    mcp_config = json.loads(args[strict_index + 2])
+    assert sorted(mcp_config["mcpServers"]) == ["omnigent"]
+
+
+def _pane_mcp_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, omnigent_config: dict[str, object] | None
+) -> tuple[list[str], dict[str, object]]:
+    """Build a worker-pane launch under *omnigent_config*; return its args and settings."""
+    import yaml
+
+    from tests._helpers.mcp_disabled_servers import isolate_claude_settings
+
+    monkeypatch.setenv("OMNIGENT_CONFIG_HOME", str(tmp_path / "omnigent-config"))
+    if omnigent_config is not None:
+        config_path = tmp_path / "omnigent-config" / "config.yaml"
+        config_path.parent.mkdir(parents=True)
+        config_path.write_text(yaml.safe_dump(omnigent_config))
+    # Claude's user/managed settings live under tmp_path, with no managed-mcp.json.
+    isolate_claude_settings(monkeypatch, tmp_path / "claude")
+    bridge_dir = _test_bridge_dir(tmp_path, monkeypatch)
+    body = claude_native._claude_terminal_request((), command="claude", bridge_dir=bridge_dir)
+    args = body["spec"]["args"]
+    assert json.loads(args[args.index("--mcp-config") + 1])["mcpServers"].keys() == {"omnigent"}
+    settings = json.loads(Path(args[args.index("--settings") + 1]).read_text())
+    return args, settings
+
+
+def test_worker_pane_mcp_isolation_defaults_to_strict_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no ``mcp`` policy the carry's strict mode is the pane's only isolation."""
+    args, settings = _pane_mcp_launch(tmp_path, monkeypatch, None)
+
+    assert "--strict-mcp-config" in args
+    assert "allowedMcpServers" not in settings
+
+
+@pytest.mark.parametrize(
+    "omnigent_config",
+    [
+        pytest.param({"mcp": {"inherit": False, "allow": ["docs"]}}, id="global"),
+        pytest.param(
+            {"harness": {"claude-native": {"mcp": {"inherit": False, "allow": ["docs"]}}}},
+            id="per-harness",
+        ),
+        pytest.param(
+            {
+                "mcp": {"inherit": False},
+                "harness": {"claude-native": {"mcp": {"allow": ["docs"]}}},
+            },
+            id="global-inherit-per-harness-allow",
+        ),
+    ],
+)
+def test_worker_pane_honours_an_explicit_mcp_allowance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, omnigent_config: dict[str, object]
+) -> None:
+    """``mcp: {inherit: false, allow: [docs]}`` lets ``docs`` reach a native pane.
+
+    ``--strict-mcp-config`` admits only ``--mcp-config`` servers, so keeping it would
+    hide the explicitly allowed user server. The policy's admission settings take
+    over the isolation: everything except ``omnigent`` and ``docs`` stays out.
+    """
+    args, settings = _pane_mcp_launch(tmp_path, monkeypatch, omnigent_config)
+
+    assert "--strict-mcp-config" not in args
+    assert settings["allowedMcpServers"] == [{"serverName": "omnigent"}, {"serverName": "docs"}]
+
+
+def test_worker_pane_keeps_strict_mode_when_the_harness_reinherits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A per-harness ``inherit: true`` over a global ``inherit: false`` keeps the carry."""
+    args, settings = _pane_mcp_launch(
+        tmp_path,
+        monkeypatch,
+        {"mcp": {"inherit": False}, "harness": {"claude-native": {"mcp": {"inherit": True}}}},
+    )
+
+    assert "--strict-mcp-config" in args
+    assert "allowedMcpServers" not in settings
+
+
 def test_claude_terminal_request_loads_workspace_agents_skills(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
