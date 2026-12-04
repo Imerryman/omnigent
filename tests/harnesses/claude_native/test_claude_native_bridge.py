@@ -18545,7 +18545,10 @@ def test_disabled_mcp_settings_launch_hook(
             "claude_args": args,
         }
     assert hook.call_count == 1 + deferred
-    assert args == original_args
+    # LOCAL: an inherit:false policy replaces the carried --strict-mcp-config,
+    # which would otherwise hide the policy's allowed servers; nothing else moves.
+    assert args == [arg for arg in original_args if not strict or arg != "--strict-mcp-config"]
+    assert ("--strict-mcp-config" in args) is not strict
     expected = json.loads(original)
     denied = [{"serverName": "fixture"}] if active and saved else []
     if strict and skills_filter != "none":

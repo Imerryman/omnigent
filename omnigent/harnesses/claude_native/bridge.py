@@ -3223,17 +3223,25 @@ def augment_claude_args(
         if not managed_mcp_relay_configured():
             _logger.warning(MANAGED_MCP_RELAY_MISSING_WARNING)
     else:
+        from omnigent.mcp_inheritance import resolve_mcp_inheritance
+
         mcp_config = build_mcp_config(bridge_dir, python_executable=python_executable)
+        # Omnigent worker panes load ONLY the bridge relay (see build_mcp_config) by
+        # default: strict mode prevents Claude from merging the user-scope
+        # ~/.claude.json MCP fleet into every pane, which cost ~1 GB per pane and ran
+        # the host out of memory. Only affects Omnigent-spawned panes; a hand-launched
+        # claude is untouched. Omitted with --mcp-config under a managed-mcp.json
+        # (#12080), which makes Claude Code refuse both flags.
+        #
+        # An explicit ``mcp: {inherit: false}`` policy (global or ``harness.<id>.mcp``)
+        # already narrows the pane to ``omnigent`` plus its ``allow`` names through
+        # allowedMcpServers/deniedMcpServers in the invocation settings above. Strict
+        # mode on top would also drop those explicitly allowed user servers, so the
+        # policy's admission settings enforce isolation instead.
+        strict = resolve_mcp_inheritance("claude-native").inherit
         args.extend(
             [
-                # Omnigent worker panes load ONLY the bridge relay (see
-                # build_mcp_config); strict mode prevents Claude from merging the
-                # user-scope ~/.claude.json MCP fleet into every pane, which cost
-                # ~1 GB per pane and ran the host out of memory. Only affects
-                # Omnigent-spawned panes; a hand-launched claude is untouched.
-                # Omitted with --mcp-config under a managed-mcp.json (#12080),
-                # which makes Claude Code refuse both flags.
-                "--strict-mcp-config",
+                *(("--strict-mcp-config",) if strict else ()),
                 "--mcp-config",
                 json.dumps(mcp_config, separators=(",", ":")),
             ]
