@@ -41,6 +41,8 @@ it.each([
     expected: "system.ai.claude-sonnet-5[1m]",
   },
   { kind: "configured", requested: null, reported: "report", expected: "report" },
+  { kind: "claude-sdk", requested: null, reported: "report", expected: "report" },
+  { kind: "claude-sdk", requested: "opus", reported: "report", expected: "opus" },
 ] as const)(
   "resolves the selected model from $kind request=$requested report=$reported",
   ({ kind, requested, reported, expected }) => {
@@ -178,7 +180,6 @@ describe("shouldShowModelPicker", () => {
     // A label-less session resolves its wrapper label from the harness
     // (nativeCodingAgentForHarness), so the negative cases pin harnesses that
     // map to no picker family.
-    expect(shouldShowModelPicker({ labels: {}, harness: "claude-sdk" })).toBe(false);
     expect(shouldShowModelPicker({ labels: {}, harness: "pi" })).toBe(false);
     expect(shouldShowModelPicker({ labels: {}, harness: null })).toBe(false);
     // WHY: a wrapper-looking string is not a resolved harness, and
@@ -286,7 +287,7 @@ describe("label-less native sessions (e.g. created before a harness rename)", ()
 
   it("still fails closed for a label-less non-native harness", () => {
     expect(modelPickerKindForConv({ labels: {}, harness: "openai-agents" })).toBeNull();
-    expect(shouldShowModelPicker({ labels: {}, harness: "claude-sdk" })).toBe(false);
+    expect(shouldShowModelPicker({ labels: {}, harness: "openai-agents" })).toBe(false);
   });
 });
 
@@ -307,5 +308,47 @@ describe("shouldShowEffortPicker for SDK harnesses (declared effort family)", ()
         "anthropic",
       ),
     ).toBe(false);
+  });
+});
+
+describe("claude-sdk brain sessions (e.g. the polly orchestrator agents)", () => {
+  // They carry no wrapper label and the SDK executor re-reads the session's
+  // model_override / reasoning_effort each turn, so the in-session gear edits
+  // the Claude catalog exactly like the new-chat SDK picker does.
+  const sdk = { labels: {}, harness: "claude-sdk" };
+
+  it("gives a top-level claude-sdk session the Claude picker", () => {
+    expect(modelPickerKindForConv(sdk)).toBe("claude-sdk");
+    expect(shouldShowModelPicker(sdk)).toBe(true);
+  });
+
+  it("stays closed for a claude-sdk sub-agent child", () => {
+    // A child takes no input of its own, same rule as the effort dial.
+    expect(
+      modelPickerKindForConv({ labels: {}, harness: "claude-sdk", parentSessionId: "parent" }),
+    ).toBeNull();
+    expect(
+      shouldShowEffortPicker(
+        { labels: {}, harness: "claude-sdk", parentSessionId: "parent" },
+        "anthropic",
+      ),
+    ).toBe(false);
+  });
+
+  it("keeps the native wrapper kinds unchanged", () => {
+    // Non-regression: a wrapper label stays authoritative, even beside a
+    // claude-sdk harness field, and the other wrapper kinds keep their picker.
+    expect(
+      modelPickerKindForConv({ labels: { "omnigent.wrapper": NATIVE }, harness: "claude-sdk" }),
+    ).toBe("claude");
+    expect(modelPickerKindForConv({ labels: { "omnigent.wrapper": "codex-native-ui" } })).toBe(
+      "codex",
+    );
+  });
+
+  it("keeps an explicit sandbox inference policy ahead of the SDK picker", () => {
+    expect(
+      modelPickerKindForConv({ ...sdk, inferenceConfigured: true }, [{ id: "private/model" }]),
+    ).toBe("configured");
   });
 });

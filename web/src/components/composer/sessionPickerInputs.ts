@@ -159,7 +159,7 @@ export function modelResetSupported({
   return (
     !!inferenceConfigured ||
     (modelPickerKind
-      ? ["opencode", "acp", "configured"].includes(modelPickerKind)
+      ? ["opencode", "acp", "configured", "claude-sdk"].includes(modelPickerKind)
       : !isNativeWrapper)
   );
 }
@@ -197,6 +197,10 @@ const HOST_PROBE_HARNESS: Partial<Record<NativeModelPickerKind, string>> = {
   codex: "codex-native",
   claude: "claude-native",
   devin: "devin-native",
+  // A claude-sdk brain runs, and is validated against, the Claude catalog — the
+  // same host rows the new-chat SDK picker offers (SDK sessions carry no
+  // runner-pushed ``model_options``, so the probe is its catalog source).
+  "claude-sdk": "claude-native",
 };
 
 /**

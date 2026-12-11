@@ -720,7 +720,8 @@ function useResolvedComposerModel(
     modelPickerKind === "opencode" ||
     modelPickerKind === "devin" ||
     modelPickerKind === "acp" ||
-    modelPickerKind === "configured";
+    modelPickerKind === "configured" ||
+    modelPickerKind === "claude-sdk";
   const modelOptions: readonly {
     id: string;
     model?: string;

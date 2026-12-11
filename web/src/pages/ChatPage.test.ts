@@ -2112,9 +2112,10 @@ describe("routing eligibility gates", () => {
       };
       expect(modelPickerKindForConv(capabilitySource)).toBe(kind);
     }
-    // A bundle/SDK harness has no native picker — controls correctly stay hidden
-    // (the seed's pickedHarness fallback for a non-native agent).
-    expect(modelPickerKindForConv({ labels: {}, harness: "claude-sdk" })).toBeNull();
+    // A bundle/SDK harness has no NATIVE picker: claude-sdk resolves to its own
+    // SDK Claude kind (the polly orchestrators), the rest stay hidden.
+    expect(modelPickerKindForConv({ labels: {}, harness: "claude-sdk" })).toBe("claude-sdk");
+    expect(modelPickerKindForConv({ labels: {}, harness: "openai-agents" })).toBeNull();
   });
 
   it("a non-native SDK session is subagent-routing eligible whatever its harness", () => {

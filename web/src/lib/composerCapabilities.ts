@@ -21,7 +21,16 @@ const PI_NATIVE_EFFORT_LEVELS = [
 ] as const;
 
 export type NativeModelPickerKind =
-  "claude" | "codex" | "cursor" | "kiro" | "opencode" | "pi" | "devin" | "acp" | "configured";
+  | "claude"
+  | "codex"
+  | "cursor"
+  | "kiro"
+  | "opencode"
+  | "pi"
+  | "devin"
+  | "acp"
+  | "configured"
+  | "claude-sdk";
 
 /** Preserve inherited effort; clear an explicit choice that the new model cannot use. */
 export function effortAfterModelChange(
@@ -42,7 +51,9 @@ export function selectedModelForPicker(
     const model = reportedModel || requestedModel;
     return model ? (findModelLabelOption(options, model)?.id ?? model) : null;
   }
-  return requestedModel ?? (kind === "configured" ? reportedModel : null);
+  // claude-sdk has no live terminal mirror; the request (model_override) is
+  // authoritative, falling back to the harness's last reported model.
+  return requestedModel ?? (kind === "configured" || kind === "claude-sdk" ? reportedModel : null);
 }
 
 /** Resolve unlabeled native sessions from their harness; children keep their own capabilities. */
@@ -144,6 +155,13 @@ export function modelPickerKindForConv(
       return "pi";
     default:
       if (conv?.inferenceConfigured) return "configured";
+      // A claude-sdk brain session (e.g. the polly orchestrator agents) carries
+      // no wrapper label but runs the Claude catalog with an Anthropic effort
+      // ladder, so in-session it gets the same Model + Effort picker the new-chat
+      // dialog gives it. Children take no input of their own, so they stay out.
+      if (conv != null && conv.parentSessionId == null && conv.harness === "claude-sdk") {
+        return "claude-sdk";
+      }
       // Generic ACP sessions carry no wrapper label; the server canonicalizes
       // ``acp:<slug>`` ids to "acp" in the snapshot's harness field.
       if (conv?.harness === "acp" && modelOptions.length > 1) return "acp";

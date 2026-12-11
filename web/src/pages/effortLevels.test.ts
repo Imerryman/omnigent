@@ -138,8 +138,10 @@ describe("shouldShowModelPicker", () => {
     ).toBe(false);
   });
 
-  it("returns false for label-less sessions on other harnesses", () => {
-    expect(shouldShowModelPicker({ labels: {}, harness: "claude-sdk" })).toBe(false);
+  it("shows the picker for a claude-sdk brain, but not other label-less SDK harnesses", () => {
+    // The claude-sdk brain edits its Claude catalog in-session (the polly
+    // orchestrators); other SDK harnesses keep no in-session model picker.
+    expect(shouldShowModelPicker({ labels: {}, harness: "claude-sdk" })).toBe(true);
     expect(shouldShowModelPicker({ labels: {}, harness: "codex" })).toBe(false);
   });
 
