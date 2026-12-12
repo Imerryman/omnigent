@@ -278,7 +278,13 @@ export function SessionHarnessPicker({
     const option = modelOptions.find((model) => model.id === key);
     if (composerFusion !== undefined && key === composerFusionOption?.id)
       return composerFusion.default;
-    return key === "__default__" || (supportsModelReset && option?.isDefault) ? null : key;
+    // A claude-sdk brain's Default is its agent's executor.model, which the host
+    // catalog doesn't know and may contradict with its own isDefault row. Keep
+    // every catalog pick explicit; reset goes only through the Default entry.
+    const explicitSdkPicks = modelPickerKind === "claude-sdk";
+    return key === "__default__" || (supportsModelReset && option?.isDefault && !explicitSdkPicks)
+      ? null
+      : key;
   };
   const modelSection: ComposerConfigSection | undefined = showModels
     ? {
@@ -293,7 +299,9 @@ export function SessionHarnessPicker({
         choices: [
           ...(supportsModelReset &&
           !inferenceConfigured &&
-          !modelOptions.some((model) => model.isDefault)
+          // claude-sdk always gets the reset entry: its Default (the agent's
+          // executor.model) is distinct from a host-catalog isDefault row.
+          (modelPickerKind === "claude-sdk" || !modelOptions.some((model) => model.isDefault))
             ? [
                 {
                   key: "__default__",

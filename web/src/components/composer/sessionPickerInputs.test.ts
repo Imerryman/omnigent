@@ -11,11 +11,13 @@ import { useSessionPickerInputs } from "./sessionPickerInputs";
 const hostProbe = vi.hoisted(() => ({
   options: undefined as NativeModelOption[] | undefined,
   harness: "",
+  enabled: false,
 }));
 vi.mock("@/hooks/useHosts", () => ({
   useHosts: () => ({ data: undefined }),
-  useHostModelOptions: (_hostId: string | null, harness: string) => {
+  useHostModelOptions: (_hostId: string | null, harness: string, enabled = false) => {
     hostProbe.harness = harness;
+    hostProbe.enabled = enabled;
     return { data: hostProbe.options };
   },
 }));
@@ -38,6 +40,7 @@ afterEach(() => {
   useChatStore.setState(initialState, true);
   hostProbe.options = undefined;
   hostProbe.harness = "";
+  hostProbe.enabled = false;
 });
 
 it("reads a background session's options and model, not the active conversation's", () => {
@@ -113,4 +116,37 @@ it("prefers the host's probed catalog over the launch preview, unless the sessio
   expect(configured.result.current.codexModelOptions).toBe(
     useChatStore.getState().codexModelOptions,
   );
+});
+
+it("probes the Claude catalog for a claude-sdk brain, and never for a child", () => {
+  // The SDK session's catalog is the host's claude-native probe — the same
+  // rows the new-chat SDK picker offers (SDK sessions carry no model_options).
+  const PROBED = [{ id: "opus", model: "claude-opus-5-5" }];
+  hostProbe.options = PROBED;
+  useChatStore.setState({ conversationId: "active", codexModelOptions: [] });
+  const sdk = {
+    id: "active",
+    hostId: "host-1",
+    harness: "claude-sdk",
+    labels: {},
+    agentName: "polly",
+    parentSessionId: null,
+  } as unknown as Session;
+
+  const top = renderHook(() => useSessionPickerInputs(undefined, sdk));
+  expect(top.result.current.modelPickerKind).toBe("claude-sdk");
+  expect(hostProbe.harness).toBe("claude-native");
+  expect(hostProbe.enabled).toBe(true);
+  expect(top.result.current.codexModelOptions).toBe(PROBED);
+
+  hostProbe.harness = "";
+  hostProbe.enabled = true;
+  // A sub-agent child's picker stays closed, so it must not request the
+  // catalog: the derivation reads the parent id, not just the harness.
+  const child = renderHook(() =>
+    useSessionPickerInputs(undefined, { ...sdk, id: "child", parentSessionId: "active" }),
+  );
+  expect(child.result.current.modelPickerKind).toBeNull();
+  expect(hostProbe.harness).toBe("");
+  expect(hostProbe.enabled).toBe(false);
 });

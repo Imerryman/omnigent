@@ -51,9 +51,17 @@ export function selectedModelForPicker(
     const model = reportedModel || requestedModel;
     return model ? (findModelLabelOption(options, model)?.id ?? model) : null;
   }
-  // claude-sdk has no live terminal mirror; the request (model_override) is
-  // authoritative, falling back to the harness's last reported model.
-  return requestedModel ?? (kind === "configured" || kind === "claude-sdk" ? reportedModel : null);
+  if (kind === "claude-sdk") {
+    // claude-sdk has no live terminal mirror; the request (model_override) is
+    // authoritative, falling back to the harness's last reported model. Catalog
+    // rows pin aliases (`opus`) for the concrete wire id the session carries
+    // (`claude-opus-5-5`), so resolve through the catalog to the row's id —
+    // otherwise the picker cannot check the current model's row.
+    const chosen = requestedModel ?? reportedModel;
+    if (!chosen) return null;
+    return findModelLabelOption(options, chosen)?.id ?? chosen;
+  }
+  return requestedModel ?? (kind === "configured" ? reportedModel : null);
 }
 
 /** Resolve unlabeled native sessions from their harness; children keep their own capabilities. */

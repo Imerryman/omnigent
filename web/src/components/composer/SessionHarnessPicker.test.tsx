@@ -184,3 +184,88 @@ it("shows and changes the given session, not the active conversation", async () 
   fireEvent.click(screen.getByTestId("composer-agent-effort-high"));
   await waitFor(() => expect(setEffort).toHaveBeenCalledWith("high", "cell"));
 });
+
+// ── claude-sdk brain sessions (polly orchestrators) ────────────────────
+// The catalog is the HOST's Claude probe, whose isDefault row is the host's
+// default model — not the agent's executor.model. So the SDK picker must keep
+// Default as a separate reset entry and every catalog row an explicit pick.
+const SDK_OPTIONS = [
+  { id: "opus", model: "claude-opus-5-5", displayName: "Opus 5" },
+  { id: "sonnet", model: "claude-sonnet-5", displayName: "Sonnet 5", isDefault: true },
+];
+
+function renderSdkBrainPicker() {
+  return render(
+    <TooltipProvider>
+      <SessionHarnessPicker
+        busy={false}
+        busyRef={{ current: false }}
+        setBusy={() => {}}
+        agentName="polly"
+        harnessLabel="Claude SDK"
+        showModels
+        showEffort
+        effortLevels={["low", "high"]}
+        modelPickerKind="claude-sdk"
+        supportsModelReset
+        codexModelOptions={SDK_OPTIONS}
+        modelLabelOptions={SDK_OPTIONS}
+        modelLabelHostId={null}
+        costRoutingEligible={false}
+        modelPickWakesSession={false}
+        disabled={false}
+      />
+    </TooltipProvider>,
+  );
+}
+
+const openSdkConfigMenu = () => {
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+  fireEvent.click(screen.getByTestId("composer-agent-edit"));
+};
+
+it("offers a Default reset for a claude-sdk brain even when the host catalog has a default", () => {
+  // The agent pins Opus via executor.model and the session carries no override,
+  // so Default — not the host's isDefault Sonnet row — is the current model.
+  useChatStore.setState({
+    conversationId: "active",
+    sessionModelOverride: null,
+    llmModel: null,
+  });
+  renderSdkBrainPicker();
+  openSdkConfigMenu();
+  expect(screen.getByTestId("composer-agent-model-default")).toHaveAttribute(
+    "data-state",
+    "checked",
+  );
+  expect(screen.getByTestId("composer-agent-model-sonnet")).toHaveAttribute(
+    "data-state",
+    "unchecked",
+  );
+});
+
+it("keeps claude-sdk catalog picks explicit and resets only through Default", async () => {
+  // A concrete wire id checks the catalog row that pins it as an alias.
+  useChatStore.setState({
+    conversationId: "active",
+    sessionModelOverride: "claude-opus-5-5",
+    llmModel: null,
+  });
+  const store = useChatStore.getState();
+  const setModel = vi.spyOn(store, "setModel").mockResolvedValue();
+  renderSdkBrainPicker();
+  openSdkConfigMenu();
+  expect(screen.getByTestId("composer-agent-model-opus")).toHaveAttribute("data-state", "checked");
+  expect(screen.getByTestId("composer-agent-model-default")).toHaveAttribute(
+    "data-state",
+    "unchecked",
+  );
+  // The host-default row is an explicit model, not a disguised reset.
+  fireEvent.click(screen.getByTestId("composer-agent-model-sonnet"));
+  await waitFor(() =>
+    expect(setModel).toHaveBeenCalledWith("sonnet", { expectConfirmation: false }),
+  );
+  // Default clears the override, so the agent's executor.model runs next turn.
+  fireEvent.click(screen.getByTestId("composer-agent-model-default"));
+  await waitFor(() => expect(setModel).toHaveBeenCalledWith(null, { expectConfirmation: false }));
+});

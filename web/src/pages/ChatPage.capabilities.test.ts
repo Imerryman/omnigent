@@ -43,6 +43,17 @@ it.each([
   { kind: "configured", requested: null, reported: "report", expected: "report" },
   { kind: "claude-sdk", requested: null, reported: "report", expected: "report" },
   { kind: "claude-sdk", requested: "opus", reported: "report", expected: "opus" },
+  // Catalog rows pin aliases for the concrete wire ids the SDK session carries;
+  // the selection resolves to the row id so the current model's row checks.
+  { kind: "claude-sdk", requested: null, reported: "claude-opus-4-8", expected: "opus" },
+  {
+    kind: "claude-sdk",
+    requested: "claude-sonnet-5",
+    reported: "claude-opus-4-8",
+    expected: "sonnet",
+  },
+  { kind: "claude-sdk", requested: null, reported: "wire-model", expected: "catalog-row" },
+  { kind: "claude-sdk", requested: null, reported: "unlisted-model", expected: "unlisted-model" },
 ] as const)(
   "resolves the selected model from $kind request=$requested report=$reported",
   ({ kind, requested, reported, expected }) => {

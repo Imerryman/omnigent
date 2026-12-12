@@ -232,6 +232,9 @@ export function useSessionPickerInputs(
   const fallbackPickerKind = modelPickerKindForConv({
     labels: session?.labels ?? {},
     harness: session?.harness ?? null,
+    // A sub-agent child takes no input of its own, so it must not earn the
+    // claude-sdk catalog probe either; without the parent id it would.
+    parentSessionId: session?.parentSessionId ?? null,
   });
   const hostProbeHarness =
     fallbackPickerKind === null ? null : (HOST_PROBE_HARNESS[fallbackPickerKind] ?? null);
